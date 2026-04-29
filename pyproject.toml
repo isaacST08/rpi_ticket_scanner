@@ -1,0 +1,19 @@
+[project]
+name = "rpi_ticket_scanner"
+version = "0.1.0"
+dependencies = [
+  "pyzbar",
+  "opencv-python-headless",
+  "numpy",
+]
+
+[project.scripts]
+rpi-ticket-scanner = "rpi_ticket_scanner.__main__:main"
+
+[build-system]
+requires = ["setuptools"]
+build-backend = "setuptools.build_meta"
+
+[tool.setuptools.packages.find]
+where = ["."]
+
