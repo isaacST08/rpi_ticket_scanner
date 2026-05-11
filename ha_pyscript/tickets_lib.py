@@ -1,6 +1,52 @@
 from enum import StrEnum
 import hashlib
 import json
+import logging
+from typing import Any, cast, TYPE_CHECKING, Callable
+
+if TYPE_CHECKING:
+    service: Any = None
+    event_trigger: Any = None
+    time_trigger: Any = None
+    state_trigger: Any = None
+
+    log = logging.getLogger()
+
+    class shell_command:
+        print_ticket: Callable[..., None] = lambda: None
+
+    class todo:
+        update_item: Callable[..., None] = lambda: None
+        add_item: Callable[..., None] = lambda: None
+        get_items: Callable[..., dict[str, dict[str, list[dict[str, Any]]]]] = (
+            lambda: {}
+        )
+
+    class shopping_list:
+        remove_item: Callable[..., None] = lambda: None
+        sort: Callable[..., None] = lambda: None
+        clear_completed_items: Callable[..., None] = lambda: None
+
+    class homeassistant:
+        update_entity: Callable[..., None] = lambda: None
+
+    class calendar:
+        get_events: Callable[..., dict[str, dict[str, list[dict[str, Any]]]]] = (
+            lambda: {}
+        )
+
+    class task:
+        sleep: Callable[..., None] = lambda: None
+        create: Callable[..., int] = lambda: 0
+        wait: Callable[..., None] = lambda: None
+
+    class pyscript:
+        calendar_to_todos: Callable[..., None] = lambda: None
+        print_university_tickets: Callable[..., None] = lambda: None
+
+    class state:
+        names: Callable[..., list[str]] = lambda: []
+
 
 # **=======================================**
 # ||          <<<<< OPTIONS >>>>>          ||
@@ -8,7 +54,7 @@ import json
 
 # The size of each bit of the QR code in milli-pixels. The pixels match the
 # width of the escpos printer.
-UID_CODE_BIT_SIZE = 4800
+UID_CODE_BIT_SIZE = 8000
 
 # **=========================================**
 # ||          <<<<< CONSTANTS >>>>>          ||
@@ -25,7 +71,7 @@ class ItemStatus(StrEnum):
 # **=================================================**
 
 
-def safe_int(value, default: int):
+def safe_int(value: Any, default: int):
     """
     Converts a value into its integer form with a fallback in case of
     failure.
@@ -36,7 +82,7 @@ def safe_int(value, default: int):
         return default
 
 
-def safe_int_dict(obj: dict, key: str, default: int):
+def safe_int_dict(obj: dict[Any, Any], key: str, default: int):
     """
     Gets a value from a dictionary and converts it to an integer. Uses the
     provided default if either the dictionary does not have the provided key or
@@ -68,7 +114,7 @@ def remove_suffix(
         The result of `text` with the suffix (or first matching suffix if a
         list was provided) removed.
     """
-    if type(suffix) != list:
+    if type(suffix) == str:
         suffix = [suffix]
 
     for s in suffix:
@@ -82,7 +128,7 @@ def remove_suffix(
     return text
 
 
-def prep_json_str(text) -> str:
+def prep_json_str(text: str) -> str:
     """
     Prepares a string to be parsed as JSON by removing characters until the
     first and last characters of the string are "{" and "}" respectively.
@@ -101,7 +147,9 @@ def prep_json_str(text) -> str:
     return text
 
 
-def parse_item_due(item: dict, extra_data: dict = {}) -> tuple[str | None, str | None]:
+def parse_item_due(
+    item: dict[str, Any], extra_data: dict[str, Any] | None = None
+) -> tuple[str | None, str | None]:
     """
     Parses the due date and time from a to-do list item.
 
@@ -128,12 +176,12 @@ def parse_item_due(item: dict, extra_data: dict = {}) -> tuple[str | None, str |
 
         if len(due_components) > 1 and len(due_components[1]) >= 5:
             due_time = due_components[1][:5]
-        elif "due_time" in extra_data:
+        elif extra_data is not None and "due_time" in extra_data:
             due_time = str(extra_data["due_time"])
 
     # If the "due" entry does not exist for the item, or is blank, then try and
     # get the due date and time from the extra data.
-    else:
+    elif extra_data is not None:
         if "due_date" in extra_data:
             due_date = str(extra_data["due_date"])
         if "due_time" in extra_data:
@@ -142,12 +190,9 @@ def parse_item_due(item: dict, extra_data: dict = {}) -> tuple[str | None, str |
     return (due_date, due_time)
 
 
-def get_todo_items(entity_id: str) -> list[dict]:
-    """Gets the list of items from a to-do list."""
-    return todo.get_items(entity_id=entity_id, return_response=True)[entity_id]["items"]
-
-
-def parse_todo_item_description(item: dict | str) -> tuple[str | None, dict]:
+def parse_todo_item_description(
+    item: dict[str, Any] | str,
+) -> tuple[str | None, dict[str, Any]]:
     """
     Parses the description of a to-do list item into the main description and
     any extra data pertaining to the item.
@@ -162,7 +207,7 @@ def parse_todo_item_description(item: dict | str) -> tuple[str | None, dict]:
 
     Returns
     -------
-    tuple[str | None, extra_data]
+    tuple[str | None, dict[str, Any]]
         A 2-tuple composed of the plain description as a string and the extra
         data as a dictionary, respectively.
     """
@@ -170,7 +215,7 @@ def parse_todo_item_description(item: dict | str) -> tuple[str | None, dict]:
     extra_data = {}
 
     raw_description: str = (
-        item if type(item) == str else str(item.get("description", ""))
+        str(item.get("description", "")) if type(item) == dict else str(item)
     ).rstrip()
 
     # If the description starts with a "{", then it is assumed that it
@@ -199,14 +244,16 @@ def parse_todo_item_description(item: dict | str) -> tuple[str | None, dict]:
                 extra_data_str = prep_json_str(raw_description)
 
             # Load the extra data as a JSON formatted string.
-            extra_data = json.loads(extra_data_str)
+            extra_data = cast(dict[str, Any], json.loads(extra_data_str))
         else:
             description = raw_description
 
     return (description, extra_data)
 
 
-def merge_todo_item_description(description: str | None, extra_data: dict) -> str:
+def merge_todo_item_description(
+    description: str | None, extra_data: dict[str, Any]
+) -> str:
     """
     Merges a items plain description and extra data back into a single string.
 
@@ -231,89 +278,6 @@ def merge_todo_item_description(description: str | None, extra_data: dict) -> st
     extra_data_component: str = json.dumps(extra_data, indent=2, sort_keys=True)
 
     return f"{description_component}<!--\n{extra_data_component}\n-->"
-
-
-def unwrap_todo_item(
-    item: dict,
-) -> tuple[str, ItemStatus, int, str, str | None, str | None, str | None, dict, dict]:
-    """
-    Takes a to-do list item and unwraps it into its components.
-
-    Parameters
-    ----------
-    item : dict
-        The to-do list item to unwrap.
-
-    Returns
-    -------
-    tuple[str, ItemStatus, int, str, str | None, str | None, str | None, dict, dict]
-        A 9-tuple consisting of the components of a to-do list item.
-        Respectively, these components are:
-            - uid
-            - status
-            - revision
-            - summary
-            - due date
-            - due time
-            - description
-            - extra data
-            - state
-    """
-    uid: str = str(item.get("uid", ""))
-    # status: str = str(item.get("status", ""))
-    status: ItemStatus = ItemStatus(item.get("status", ItemStatus.NEEDS_ACTION))
-
-    # Parse the item description into its components.
-    (description, extra_data) = parse_todo_item_description(item)
-    state = extra_data.get("state", {})
-
-    # Parse the revision from the extra data state.
-    revision: int = safe_int_dict(state, "revision", 0)
-    increment_revision = False
-
-    # Determine if the description was updated.
-    desc_hash = hashlib.shake_128(bytes(str(description), encoding="UTF-8")).hexdigest(
-        10
-    )
-    if state.get("desc_hash", "") != desc_hash:
-        state["desc_hash"] = desc_hash
-        increment_revision = True
-
-    # Get the item summary.
-    summary: str = str(item.get("summary", None))
-    if state.get("summary", None) != item.get("summary", None):
-        state["summary"] = str(item.get("summary", None))
-        increment_revision = True
-
-    # Get the item due date and time.
-    due_date: str | None = None
-    due_time: str | None = None
-    (due_date, due_time) = parse_item_due(item, extra_data=extra_data)
-
-    # Check if the due date or time changed.
-    for s, v in (("due_date", due_date), ("due_time", due_time)):
-        if state.get(s, None) != v:
-            state[s] = v
-            increment_revision = True
-        if s in extra_data:
-            extra_data[s] = v
-
-    # Increment the revision if something changed.
-    revision += int(increment_revision)
-    state["revision"] = revision
-    extra_data["state"] = state
-
-    return (
-        uid,
-        status,
-        revision,
-        summary,
-        due_date,
-        due_time,
-        description,
-        extra_data,
-        state,
-    )
 
 
 def print_ticket(
@@ -383,3 +347,95 @@ def print_ticket(
     args = f'{ticket_type_arg} {title_arg} {extra_content_arg} {sub_title_arg} {due_date_arg} {due_time_arg} {uid_arg} -r "{revision}"'
 
     shell_command.print_ticket(args=args)
+
+
+# **=======================================**
+# ||          <<<<< CLASSES >>>>>          ||
+# **=======================================**
+
+
+class TodoItem:
+
+    def __init__(self, raw_item: dict[str, Any]):
+        self.uid: str
+        self.status: ItemStatus
+        self.description: str | None
+        self.extra_data: dict[str, Any]
+        self.state: dict[str, Any]
+        self.revision: int
+        self.summary: str
+        self.due_date: str | None
+        self.due_time: str | None
+
+        self.uid = str(raw_item.get("uid", ""))
+        self.status = ItemStatus(raw_item.get("status", ItemStatus.NEEDS_ACTION))
+
+        # Parse the item description into its components.
+        (self.description, self.extra_data) = parse_todo_item_description(raw_item)
+
+        # Get the current state from the extra data.
+        if "state" in self.extra_data:
+            self.state = self.extra_data["state"]
+        else:
+            self.state = {}
+            self.extra_data["state"] = self.state
+
+        # Parse the revision from the extra data state.
+        self.revision = safe_int_dict(self.state, "revision", 0)
+        increment_revision = False
+
+        # Determine if the description was updated.
+        desc_hash = hashlib.shake_128(
+            bytes(str(self.description), encoding="UTF-8")
+        ).hexdigest(10)
+        if self.state.get("desc_hash", "") != desc_hash:
+            self.state["desc_hash"] = desc_hash
+            increment_revision = True
+
+        # Get the item summary.
+        self.summary = str(raw_item.get("summary", None))
+        if self.state.get("summary", None) != raw_item.get("summary", None):
+            self.state["summary"] = str(raw_item.get("summary", None))
+            increment_revision = True
+
+        # Get the item due date and time.
+        (self.due_date, self.due_time) = parse_item_due(
+            raw_item, extra_data=self.extra_data
+        )
+
+        # Check if the due date or time changed.
+        for s, v in (("due_date", self.due_date), ("due_time", self.due_time)):
+            if self.state.get(s, None) != v:
+                self.state[s] = v
+                increment_revision = True
+            if s in self.extra_data:
+                self.extra_data[s] = v
+
+        # Increment the revision if something changed.
+        self.revision += int(increment_revision)
+        self.state["revision"] = self.revision
+
+        # Ensure that the state includes the revision currently printed.
+        if "revision_printed" not in self.state:
+            self.state["revision_printed"] = 0
+
+    def needs_printing(self) -> bool:
+        return (
+            self.state.get("revision_printed", -1) < self.revision
+            and self.extra_data.get("do_print", True) is True
+            and self.status == ItemStatus.NEEDS_ACTION
+        )
+
+
+class TodoList:
+
+    def __init__(self, entity_id: str):
+        # Get the raw items list.
+        raw_items: list[dict[str, Any]] = todo.get_items(
+            entity_id=entity_id, return_response=True, blocking=True
+        )[entity_id]["items"]
+
+        # Convert the list into known objects.
+        self.items: list[TodoItem] = []
+        for raw_item in raw_items:
+            self.items.append(TodoItem(raw_item))

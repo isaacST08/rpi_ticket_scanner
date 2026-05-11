@@ -29,16 +29,16 @@ def complete_todo(uid: str, undo: bool = False):
     # Breaks after the first match.
     item_completed = False
     for todo_list in todo_lists:
-        items = get_todo_items(todo_list)
+        items = TodoList(todo_list)
 
-        for item in items:
-            if item.get("uid", None) == uid:
-
-                if new_status != item.get("status", None):
+        for item in items.items:
+            if item.uid == uid:
+                if new_status != item.status:
                     todo.update_item(
                         entity_id=todo_list,
                         item=uid,
                         status=new_status,
+                        blocking=True,
                     )
 
                 item_completed = True

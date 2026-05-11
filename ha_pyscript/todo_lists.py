@@ -1,4 +1,4 @@
-from collections.abc import Callable
+from typing import Any, cast, Callable
 import asyncio
 import random
 
@@ -37,7 +37,7 @@ DELIVERABLE_TYPES_MAP = {
     "shopping_list_updated",
     "action == 'add' and item.get('name', '').lower() in ['print', 'print costco', 'print costcos']",
 )
-def print_shopping_list(**kwargs):
+def print_shopping_list(**kwargs: dict[Any, Any]):
     """
     Prints the shopping list of the system when a item called "print", "print
     costco" or "print costcos" (case insensitive) is added to the shopping list.
@@ -50,21 +50,20 @@ def print_shopping_list(**kwargs):
     print_costco = "costco" in cmd_name
 
     # Remove the print command entry from the shopping list.
-    shopping_list.remove_item(name=cmd_name)
+    shopping_list.remove_item(name=cmd_name, blocking=True)
 
-    shopping_list.sort()
+    shopping_list.sort(blocking=True)
 
     # Get the items either for Costco or not for Costco.
     items = [
         e
-        for e in get_todo_items("todo.shopping_list")
-        if "summary" in e
-        and (print_costco ^ (not e["summary"].lower().endswith(" - costco")))
-        and e.get("status", "") == "needs_action"
+        for e in TodoList("todo.shopping_list").items
+        if (print_costco ^ (not e.summary.lower().endswith(" - costco")))
+        and e.status == "needs_action"
     ]
 
     item_names = [
-        remove_suffix(e["summary"], ["costco", "costcos"], case_sensitive=False)
+        remove_suffix(e.summary, ["costco", "costcos"], case_sensitive=False)
         .strip(" -")
         .capitalize()
         for e in items
@@ -115,15 +114,13 @@ def print_shopping_list(**kwargs):
 
         # Complete the items we made the list from.
         for item in items:
-            # Get the id for the item, fallback to "print" because we know it
-            # doesn't exist.
-            item_id = item.get("uid", item.get("summary", "print"))
-
-            todo.update_item(
-                entity_id="todo.shopping_list",
-                item=item_id,
-                status=ItemStatus.COMPLETED,
-            )
+            if item.uid:
+                todo.update_item(
+                    entity_id="todo.shopping_list",
+                    item=item.uid,
+                    status=ItemStatus.COMPLETED,
+                    blocking=True,
+                )
 
     except Exception as err:
         log.error(f"There was a problem printing the ticket: {err}")
@@ -131,8 +128,8 @@ def print_shopping_list(**kwargs):
 
 # Clear the completed items from the shopping list every morning at 03:00.
 @time_trigger("cron(0 3 * * *)")
-def clear_shopping_list_completed_items(**kargs):
-    shopping_list.clear_completed_items()
+def clear_shopping_list_completed_items(**_):
+    shopping_list.clear_completed_items(blocking=True)
 
 
 # **============================================**
@@ -146,7 +143,7 @@ def calendar_to_todos(
     calendar_entity_id: str = "",
     start_date_time: str | None = None,
     end_date_time: str | None = None,
-    duration: dict | None = None,
+    duration: dict[str, int] | None = None,
 ):
     """
     Get items from a calendar and convert them into to-dos.
@@ -168,7 +165,7 @@ def calendar_to_todos(
         Mutually exclusive with `end_date_time`.
     """
     # Update the selected calendar.
-    homeassistant.update_entity(entity_id=calendar_entity_id)
+    homeassistant.update_entity(entity_id=calendar_entity_id, blocking=True)
 
     # Get the events from the calendar.
     calendar_kargs = {
@@ -178,11 +175,11 @@ def calendar_to_todos(
         "duration": duration,
     }
     events = calendar.get_events(
-        **{k: v for k, v in calendar_kargs.items() if v is not None}
+        blocking=True, **{k: v for k, v in calendar_kargs.items() if v is not None}
     )[calendar_entity_id]["events"]
 
     # Get already existing todos from the selected todo list.
-    existing_items = get_todo_items(todo_list_entity_id)
+    existing_items = TodoList(todo_list_entity_id).items
 
     for event in events:
         # Base data for the todo.
@@ -192,27 +189,24 @@ def calendar_to_todos(
         }
 
         # Extra data parsed from the calendar event description.
-        (desc, extra_data) = parse_todo_item_description(event.get("description", ""))
+        (desc, extra_data) = parse_todo_item_description(
+            cast(str, event.get("description", ""))
+        )
 
         # Get the old item to replace, if one exists.
-        old_item = None
-        old_extra_data = {}
-        old_desc: str | None = None
+        old_item: TodoItem | None = None
         for i, item in enumerate(existing_items):
-            if "summary" in item and item["summary"] == event["summary"]:
+            if item.summary == event["summary"]:
                 old_item = existing_items.pop(i)
 
-                (old_desc, old_extra_data) = parse_todo_item_description(old_item)
-
                 # Update the item we will be updating to use explicitly use its uid.
-                if "uid" in old_item:
-                    data["item"] = old_item["uid"]
-                    break
+                data["item"] = old_item.uid
+                break
 
         # Determine the due date and time of the todo.
         if "start" in event:
             if "T" in event["start"]:
-                data["due_datetime"] = event["start"].replace("T", " ")
+                data["due_datetime"] = cast(str, event["start"]).replace("T", " ")
             elif "due_time" in extra_data:
                 data["due_datetime"] = f"{event["start"]} {extra_data["due_time"]}"
             else:
@@ -221,39 +215,44 @@ def calendar_to_todos(
         # Merge the old and new extra data.
         item_updated = False
         if old_item is not None:
-            item_updated = desc != old_desc
+            item_updated = desc != old_item.description
 
             # Determine if the item's due date was updated.
             if not item_updated:
                 new_due = data.get("due_datetime", data.get("due_date", "")).replace(
                     " ", "T"
                 )[:16]
-                old_due = old_item.get("due", "")[:16]
+                old_due = f"{old_item.due_date or ""} {old_item.due_time or ""}".strip()
                 item_updated = new_due != old_due
 
             # Determine if extra_data entries were added.
             if not item_updated:
                 for k, v in extra_data.items():
-                    if k not in old_extra_data or (old_extra_data[k] != v):
+                    if k not in old_item.extra_data or (old_item.extra_data[k] != v):
                         item_updated = True
                         break
 
             # Determine if extra_data entries were removed.
             if not item_updated:
-                for k, v in old_extra_data.items():
+                for k, v in old_item.extra_data.items():
                     if k not in extra_data and k != "state":
                         item_updated = True
                         break
 
         # Transfer the state of the old todo to the new todo.
-        extra_data["state"] = old_extra_data.get("state", {})
+        extra_data["state"] = (
+            old_item.extra_data.get("state", {}) if old_item is not None else {}
+        )
 
         # Set/increase the revision number.
         extra_data["state"]["revision"] = (
             1
             if old_item is None
             else (
-                old_extra_data.get("state", {}).get("revision", 1) + int(item_updated)
+                cast(dict[str, Any], old_item.extra_data.get("state", {})).get(
+                    "revision", 0
+                )
+                + int(item_updated)
             )
         )
 
@@ -263,43 +262,31 @@ def calendar_to_todos(
         # If a todo with the same name already exists, then update it, otherwise
         # create a new one.
         if old_item is not None:
-            todo.update_item(**data)
+            todo.update_item(**data, blocking=True)
         else:
-            todo.add_item(**data)
+            todo.add_item(**data, blocking=True)
 
 
 @service
 def print_university_tickets():
     """Print tickets for university deliverables."""
-    items = get_todo_items("todo.university")
+    items = TodoList("todo.university")
 
-    for item in items:
-        (
-            uid,
-            status,
-            revision,
-            summary,
-            due_date,
-            due_time,
-            description,
-            extra_data,
-            state,
-        ) = unwrap_todo_item(item)
-
+    for item in items.items:
         class_name: str | None = None
         deliverable_name: str | None = None
         deliverable_type: str = "Academic Deliverable"
 
         # Parse the class name and deliverable name from the item's summary.
-        summary_components = summary.split(" - ", 1)
+        summary_components = item.summary.split(" - ", 1)
         class_name = summary_components[0]
         if len(summary_components) > 1:
             deliverable_name = summary_components[1]
 
         # Try to parse a more descriptive deliverable type from the name of the
         # deliverable.
-        if "type" in extra_data:
-            deliverable_type = str(extra_data["type"])
+        if "type" in item.extra_data:
+            deliverable_type = str(item.extra_data["type"])
         elif deliverable_name is not None:
             for key, val in DELIVERABLE_TYPES_MAP.items():
                 if key.lower() in deliverable_name.lower():
@@ -307,29 +294,26 @@ def print_university_tickets():
                     break
 
         # Print the ticket if it is not already printed.
-        if (
-            state.get("revision_printed", -1) < revision
-            and extra_data.get("do_print", True) is True
-            and status == "needs_action"
-        ):
+        if item.needs_printing():
             print_ticket(
                 ticket_type=deliverable_type,
                 title=deliverable_name,
-                extra_content=description,
+                extra_content=item.description,
                 sub_title=class_name,
-                due_date=due_date,
-                due_time=due_time,
-                uid=uid,
-                revision=revision,
+                due_date=item.due_date,
+                due_time=item.due_time,
+                uid=item.uid,
+                revision=item.revision,
             )
 
-            state["revision_printed"] = revision
+            item.state["revision_printed"] = item.revision
 
         # Update the item.
         todo.update_item(
             entity_id="todo.university",
-            item=uid,
-            description=merge_todo_item_description(description, extra_data),
+            item=item.uid,
+            description=merge_todo_item_description(item.description, item.extra_data),
+            blocking=True,
         )
 
 
@@ -343,48 +327,33 @@ def print_todo_list_tickets(entity_id: str):
         The entity id of the to-do list to print tickets from.
     """
     # Get the items from the to-do list.
-    items = get_todo_items(entity_id)
+    items = TodoList(entity_id)
 
-    for item in items:
-        (
-            uid,
-            status,
-            revision,
-            summary,
-            due_date,
-            due_time,
-            description,
-            extra_data,
-            state,
-        ) = unwrap_todo_item(item)
-
-        if uid == "":
+    for item in items.items:
+        if item.uid == "":
             log.warning(f'Todo item from "{entity_id}" had an empty uid.')
             continue
 
         # Print the ticket if it is not already printed.
-        if (
-            state.get("revision_printed", -1) < revision
-            and extra_data.get("do_print", True) is True
-            and status == "needs_action"
-        ):
+        if item.needs_printing():
             print_ticket(
                 ticket_type="todo",
-                title=summary,
-                extra_content=description,
-                due_date=due_date,
-                due_time=due_time,
-                uid=uid,
-                revision=revision,
+                title=item.summary,
+                extra_content=item.description,
+                due_date=item.due_date,
+                due_time=item.due_time,
+                uid=item.uid,
+                revision=item.revision,
             )
 
-            state["revision_printed"] = revision
+            item.state["revision_printed"] = item.revision
 
         # Update the item.
         todo.update_item(
             entity_id=entity_id,
-            item=uid,
-            description=merge_todo_item_description(description, extra_data),
+            item=item.uid,
+            description=merge_todo_item_description(item.description, item.extra_data),
+            blocking=True,
         )
 
 
@@ -397,16 +366,21 @@ def print_todo_list_tickets_service(entity_id: str):
 @state_trigger("todo.university")
 @time_trigger("cron(* * * * * */15)")
 def update_and_print_university_todos():
-    pyscript.calendar_to_todos(
-        todo_list_entity_id="todo.university",
-        calendar_entity_id="calendar.isaac_university_deliverables",
-        duration={"hours": 24 * 14},
+    task.wait(
+        [
+            task.create(
+                pyscript.calendar_to_todos,
+                todo_list_entity_id="todo.university",
+                calendar_entity_id="calendar.isaac_university_deliverables",
+                duration={"hours": 24 * 14},
+            )
+        ]
     )
-    task.sleep(1)
-    pyscript.print_university_tickets()
+    # task.sleep(1)
+    task.wait([task.create(pyscript.print_university_tickets)])
 
 
-def update_print_todo_list_factory(todo_list: str) -> Callable:
+def update_print_todo_list_factory(todo_list: str) -> Callable[..., Any]:
     """
     Generates a service function to automatically print to-dos from the
     requested to-do list.
@@ -426,7 +400,7 @@ def update_print_todo_list_factory(todo_list: str) -> Callable:
 
     @state_trigger(f"todo.{todo_list}")
     @time_trigger("cron(* * * * * */15)")
-    def update_print_todo_list():
+    async def update_print_todo_list():
         # Lock doesn't always work (for some reason) when multiple calls are
         # made at the exact same time. So we will utilize the aloha method to
         # alleviate race conditions. In the worse case, tickets get printed
