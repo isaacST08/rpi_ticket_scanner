@@ -219,9 +219,9 @@ def calendar_to_todos(
 
             # Determine if the item's due date was updated.
             if not item_updated:
-                new_due = data.get("due_datetime", data.get("due_date", "")).replace(
-                    " ", "T"
-                )[:16]
+                new_due = data.get("due_datetime", data.get("due_date", "")).strip()[
+                    :16
+                ]
                 old_due = f"{old_item.due_date or ""} {old_item.due_time or ""}".strip()
                 item_updated = new_due != old_due
 
